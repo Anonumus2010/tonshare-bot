@@ -7,7 +7,6 @@ import time
 import uuid
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from urllib.parse import quote
 
 import aiosqlite
 from aiogram import Bot, Dispatcher, F, Router
@@ -36,7 +35,6 @@ ADMIN_ID = 803193818
 PORT = int(os.getenv("PORT", "10000"))
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "bot.db"
-USDT_MASTER = "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs"
 
 logging.basicConfig(level=logging.INFO)
 router = Router()
@@ -48,25 +46,21 @@ def esc(t):
 
 
 def build_images():
-    """Генерирует avatar.png, menu.png, icon.jpg при первом запуске."""
     avatar = BASE_DIR / "avatar.png"
     menu = BASE_DIR / "menu.png"
     icon = BASE_DIR / "icon.jpg"
-
     if not avatar.exists():
         img = Image.new("RGB", (1024, 1024), (18, 22, 48))
         d = ImageDraw.Draw(img)
         d.ellipse((212, 212, 812, 812), fill=(255, 255, 255))
         d.polygon([(512, 320), (640, 610), (512, 550), (384, 610)], fill=(18, 22, 48))
         img.save(avatar)
-
     if not menu.exists():
         img = Image.new("RGB", (1280, 720), (18, 22, 48))
         d = ImageDraw.Draw(img)
         d.ellipse((80, 260, 280, 460), fill=(255, 255, 255))
         d.text((340, 330), "TONShareBot", fill=(255, 255, 255))
         img.save(menu)
-
     if not icon.exists():
         img = Image.new("RGB", (256, 256), (18, 22, 48))
         d = ImageDraw.Draw(img)
@@ -151,8 +145,7 @@ def parse_amount(text: str):
     t = (text or "").strip().lower().replace(",", ".")
     if not t:
         return None
-    usdt_words = ["usdt", "юздт", "usd", "$", "доллар", "доллара", "долларов", "бакс", "бакса", "баксов"]
-    for w in usdt_words:
+    for w in ["usdt", "юздт", "usd", "$", "доллар", "доллара", "долларов", "бакс", "бакса", "баксов"]:
         if w in t:
             num = t.replace(w, "").strip()
             try:
@@ -188,14 +181,14 @@ def is_valid_ton(addr: str):
 
 def main_menu_kb():
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Профиль", callback_data="profile", style="primary"),
-        InlineKeyboardButton(text="Настроить кошельки", callback_data="add", style="primary"),
+        InlineKeyboardButton(text="Профиль", callback_data="profile"),
+        InlineKeyboardButton(text="Настроить кошельки", callback_data="add"),
     ]])
 
 
 def back_kb():
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Назад", callback_data="menu", style="primary"),
+        InlineKeyboardButton(text="Назад", callback_data="menu"),
     ]])
 
 
@@ -206,8 +199,18 @@ def wallets_kb():
         [InlineKeyboardButton(text="Tonhub", callback_data="w:tonhub"),
          InlineKeyboardButton(text="Другие", callback_data="w:other")],
         [InlineKeyboardButton(text="Отправить кошелёк", switch_inline_query="")],
-        [InlineKeyboardButton(text="Назад", callback_data="menu", style="primary")],
+        [InlineKeyboardButton(text="Назад", callback_data="menu")],
     ])
+
+
+async def edit_panel(cb: CallbackQuery, text: str, kb=None):
+    try:
+        if cb.message.photo:
+            await cb.message.edit_caption(caption=text, reply_markup=kb)
+        else:
+            await cb.message.edit_text(text=text, reply_markup=kb)
+    except Exception as e:
+        logging.warning("edit_panel error: %s", e)
 
 
 @router.message(CommandStart())
@@ -223,16 +226,23 @@ async def cmd_start(m: Message):
     )
 
 
+def profile_text(u, uid):
+    days = int((time.time() - u[3]) // 86400) if u else 0
+    cnt = u[6] if u else 0
+    return (
+        f"🐶 Сколько оплат уже было произведено: <b>{cnt}</b>\n"
+        f"🐶 Сколько дней вы в боте: <b>{days}</b>\n"
+        f"🎩 Ваш айди: <code>{uid}</code>"
+    )
+
+
 @router.message(Command("profile"))
 async def cmd_profile(m: Message):
     await ensure_user(m.from_user)
     u = await get_user(m.from_user.id)
-    days = int((time.time() - u[3]) // 86400) if u else 0
-    cnt = u[6] if u else 0
-    await m.answer(
-        f"🐶 Сколько оплат уже было произведено: <b>{cnt}</b>\n"
-        f"🐶 Сколько дней вы в боте: <b>{days}</b>\n"
-        f"🎩 Ваш айди: <code>{m.from_user.id}</code>",
+    await m.answer_photo(
+        FSInputFile(BASE_DIR / "menu.png"),
+        caption=profile_text(u, m.from_user.id),
         reply_markup=back_kb(),
     )
 
@@ -247,24 +257,28 @@ async def cmd_add(m: Message):
 
 @router.callback_query(F.data == "profile")
 async def cb_profile(cb: CallbackQuery):
-    await cmd_profile(cb.message)
+    await ensure_user(cb.from_user)
+    u = await get_user(cb.from_user.id)
+    await edit_panel(cb, profile_text(u, cb.from_user.id), back_kb())
     await cb.answer()
 
 
 @router.callback_query(F.data == "add")
 async def cb_add(cb: CallbackQuery):
-    await cb.message.edit_text(
+    await edit_panel(
+        cb,
         "Выбери кошелёк. Основной адрес используется для кнопки оплаты.",
-        reply_markup=wallets_kb(),
+        wallets_kb(),
     )
     await cb.answer()
 
 
 @router.callback_query(F.data == "menu")
 async def cb_menu(cb: CallbackQuery):
-    await cb.message.edit_caption(
-        caption="📦 <b>Привет, этот бот для отправки твоих кошельков в один клик!</b>",
-        reply_markup=main_menu_kb(),
+    await edit_panel(
+        cb,
+        "📦 <b>Привет, этот бот для отправки твоих кошельков в один клик!</b>",
+        main_menu_kb(),
     )
     await cb.answer()
 
@@ -282,7 +296,7 @@ async def cb_wallet(cb: CallbackQuery):
         "Каждый адрес с новой строки.\nПример:\n1) - адрес\n2) - адрес\n"
         "Можно отправить один адрес без номера."
     )
-    await cb.message.edit_text(text, reply_markup=back_kb())
+    await edit_panel(cb, text, back_kb())
     await cb.answer()
 
 
@@ -299,8 +313,6 @@ async def cb_check(cb: CallbackQuery):
         await cb.answer("Оплата уже подтверждена")
         return
     await cb.answer("Проверяю платёж…")
-    # Здесь должна быть реальная проверка TonAPI по inv[5] (addresses_json)
-    # Без TONAPI_KEY подтверждение невозможно.
     if not TONAPI_KEY:
         await cb.message.answer("TONAPI_KEY не настроен — проверка платежей недоступна.")
         return
@@ -316,9 +328,12 @@ async def inline_q(q: InlineQuery):
     parsed = parse_amount(query) if query else None
 
     lines = [f"{i+1}) <code>{esc(a[1])}</code>" for i, a in enumerate(addrs[:5])]
-    kb_buttons = []
-    for wname, label in [("tonkeeper", "Tonkeeper"), ("mytonwallet", "MyTonWallet"), ("tonhub", "Tonhub"), ("other", "Другие")]:
-        kb_buttons.append(InlineKeyboardButton(text=label, callback_data=f"w:{wname}"))
+    kb_buttons = [
+        InlineKeyboardButton(text="Tonkeeper", callback_data="w:tonkeeper"),
+        InlineKeyboardButton(text="MyTonWallet", callback_data="w:mytonwallet"),
+        InlineKeyboardButton(text="Tonhub", callback_data="w:tonhub"),
+        InlineKeyboardButton(text="Другие", callback_data="w:other"),
+    ]
     kb = InlineKeyboardMarkup(inline_keyboard=[kb_buttons[:2], kb_buttons[2:]])
 
     if parsed:
@@ -342,7 +357,7 @@ async def inline_q(q: InlineQuery):
         kb = InlineKeyboardMarkup(inline_keyboard=[
             kb_buttons[:2],
             kb_buttons[2:],
-            [InlineKeyboardButton(text="Проверить", callback_data=f"check:{inv_id}", style="primary")],
+            [InlineKeyboardButton(text="Проверить", callback_data=f"check:{inv_id}")],
         ])
     else:
         text = (
@@ -351,11 +366,14 @@ async def inline_q(q: InlineQuery):
         )
         desc = "Поделиться своими адресами"
 
+    base_url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+    thumb = f"{base_url}/icon.jpg" if base_url else None
+
     result = InlineQueryResultArticle(
         id=uuid.uuid4().hex,
         title="Отправить кошелёк",
         description=desc,
-        thumbnail_url=f"{os.getenv('RENDER_EXTERNAL_URL', '').rstrip('/')}/icon.jpg" or None,
+        thumbnail_url=thumb,
         input_message_content=InputTextMessageContent(message_text=text, parse_mode="HTML"),
         reply_markup=kb,
     )
